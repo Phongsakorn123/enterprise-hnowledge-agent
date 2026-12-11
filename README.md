@@ -8,7 +8,7 @@ A Retrieval-Augmented Generation (RAG) prototype for answering employee question
 - Prompt injection detection and domain validation.
 - Hybrid retrieval combining dense semantic search and BM25 sparse keyword search.
 - Reciprocal Rank Fusion (RRF) and cross-encoder reranking.
-- Official document prioritization and conflict handling.
+- Authority-aware relevance filtering and official document prioritization.
 - Source references and fallback logging for unanswered questions.
 - Streamlit chat interface and local vector store management.
 
@@ -84,7 +84,14 @@ enterprise-knowledge-agent/
 
 ### Step 1 — Open the project
 
-Clone the submitted repository using its GitHub URL, or extract the submitted source archive. Open a terminal in the `enterprise-knowledge-agent` project root. Run all subsequent commands from this directory.
+Clone the repository:
+
+```bash
+git clone https://github.com/Phongsakorn123/enterprise-hnowledge-agent.git enterprise-knowledge-agent
+cd enterprise-knowledge-agent
+```
+
+Run all subsequent commands from this directory.
 
 ### Step 2 — Create a virtual environment
 
@@ -129,6 +136,8 @@ EMBEDDING_MODEL=bge-m3
 QDRANT_COLLECTION=enterprise_knowledge
 QDRANT_STORAGE_PATH=./storage/qdrant
 RETRIEVAL_TOP_K=5
+RERANK_OFFICIAL_THRESHOLD=0.0005
+RERANK_UNOFFICIAL_THRESHOLD=0.01
 ```
 
 Keep any additional settings supplied in `.env.example`. No paid LLM API key is required for this local setup.
@@ -185,22 +194,40 @@ flowchart TD
     C --> D[Hybrid Retrieval]
     D --> E[RRF]
     E --> F[Cross-Encoder Reranking]
-    F --> G[Relevance and Source Authority Handling]
-    G -->|Max rerank score >= 0.01| H[Context and Prompt Construction]
-    H --> I[Ollama LLM]
+    F --> G[Per-chunk Authority-Aware Threshold]
+    G --> H{Any chunks pass?}
+    H -->|Yes| M[Select Top 3 by rerank score]
+    M --> N[Sort selected chunks: Official first]
+    N --> O[Context and Prompt Construction]
+    O --> I[Ollama LLM]
     I --> J[Answer and Source References]
     B -->|Rejected| K[Safe Response]
     C -->|Out of domain| K
-    G -->|"Insufficient evidence: max rerank score < 0.01"| L[Fallback Response and Logging]
+    H -->|No| L[Fallback Response and Logging]
 ```
 
-This diagram describes the logical pipeline rather than an exact function-level execution trace. The illustrated relevance threshold of 0.01 is provisional and should be verified against the current implementation.
+The Source Authority selector optionally filters retrieval by metadata (All Sources, Official, or Unofficial). The diagram represents the logical pipeline rather than a function-level execution trace.
+
+### Authority-Aware Reranking
+
+| Source authority | Minimum rerank score |
+| --- | ---: |
+| Official | 0.0005 |
+| Unofficial or unknown | 0.01 |
+
+Each retrieved chunk is scored independently by the cross-encoder. Chunks below their applicable threshold are discarded. The remaining chunks are ranked by relevance, and up to three are selected. Selected official chunks are placed before unofficial chunks when constructing the LLM context. Official sources are not guaranteed a slot if they fall outside the top three.
+
+These thresholds are configurable experimental values, not calibrated probabilities or validated production acceptance criteria. The lower official threshold retains potentially useful policy evidence but may also admit irrelevant chunks. Further evaluation is required to measure precision and recall.
 
 ## 6. Answer Reliability
 
-Official policy documents take precedence over informal HR conversations when their information conflicts. When equally authoritative documents contain unresolved contradictions, the agent should communicate the conflict rather than invent a definitive policy. Questions without sufficient supporting evidence receive a fallback response.
+The generation prompt instructs the model to prioritize official policies, use unofficial information as supporting evidence, and identify answers based only on unofficial sources as unconfirmed. These instructions are not independently enforced by an output validator. The current prompt does not attempt to resolve contradictions between official documents.
 
-Unanswered questions can be recorded in `storage/unanswered_questions.jsonl` for future knowledge base improvements. Source references help users identify supporting documents. These mechanisms reduce risk but do not guarantee that every generated answer is correct.
+If no retrieved chunks pass relevance filtering, the system returns a fallback response. Unanswered questions can be recorded in `storage/unanswered_questions.jsonl` for future knowledge base improvements. Displayed source references identify the selected context documents, not independently verified claim-level citations.
+
+### Observed Example
+
+For the question about taxi reimbursement when visiting a client, the All Sources test retained `expense_policy.pdf`, `travel_policy.pdf`, and `hr_chat_002.json`. The generated answer correctly stated that reimbursement is permitted for approved business travel with valid supporting receipts or evidence. This is a single observed test case, not a measured accuracy result.
 
 ## 7. Example Questions
 
@@ -247,6 +274,15 @@ Some integration tests may require an initialized vector store or modify local t
 ## 10. Limitations and Production Considerations
 
 This repository is a local prototype, not a production banking system. It uses synthetic data and local models. Retrieval quality and generation accuracy require further evaluation on a representative labeled dataset. Guardrails are not a substitute for authorization or comprehensive security controls.
+
+Known limitations observed during manual testing:
+
+- Official-only generation can produce contradictory yes/no answers even when the retrieved policy supports the correct answer.
+- Unofficial-only generation may omit the requested disclaimer.
+- The local 3B model may struggle with multilingual context and complex instructions; the cause has not been isolated through controlled model comparisons.
+- Authority-aware thresholds have not been calibrated against a representative evaluation dataset.
+- No independent post-generation factual validation or claim-level citation verification is implemented.
+- A fresh installation from the submitted GitHub repository has not yet been verified.
 
 Production extensions proposed separately in Task 2 include centralized document storage and versioning, RBAC-aware retrieval, managed vector storage, Amazon Bedrock inference, asynchronous request processing, scoped caching, observability, and automated RAG evaluation.
 
